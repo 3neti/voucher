@@ -76,9 +76,22 @@ class ExecutionInstructionData extends Data
 
         $events = [];
         foreach ($this->events as $key => $event) {
+            if ($key === 'subscriptions') {
+                continue;
+            }
             $events[$key] = ExecutionEventData::from($event);
         }
 
         return $events;
+    }
+
+    /** @return array<int, ExecutionEventSubscriptionData> */
+    public function eventSubscriptions(): array
+    {
+        if ($this->schema !== self::SCHEMA_V2) {
+            return [];
+        }
+
+        return array_map(static fn (array $subscription): ExecutionEventSubscriptionData => ExecutionEventSubscriptionData::from($subscription), $this->events['subscriptions'] ?? []);
     }
 }

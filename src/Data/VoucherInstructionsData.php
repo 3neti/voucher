@@ -257,6 +257,7 @@ class VoucherInstructionsData extends Data
             'execution.settlement' => ['nullable', 'array'],
             'execution.value_flow' => ['nullable', 'array'],
             'execution.events' => ['nullable', 'array'],
+            'execution.events.subscriptions' => ['prohibited_unless:execution.schema,'.ExecutionInstructionData::SCHEMA_V2, 'nullable', 'array'],
             'execution.document_requirements' => ['prohibited_unless:execution.schema,'.ExecutionInstructionData::SCHEMA_V2, 'nullable', 'array', 'max:20', 'list'],
             'execution.document_requirements.*' => ['required', 'array:type,timing,requires_acceptance,contributor'],
             'execution.document_requirements.*.type' => ['required', 'string', 'max:64', 'distinct'],
@@ -342,9 +343,9 @@ class VoucherInstructionsData extends Data
         ];
     }
 
-    private static function v2ExecutionRules(): array
+    private static function v2ExecutionRules(array $attributes): array
     {
-        return [
+        $rules = [
             'execution.settlement' => ['nullable', 'array:reference,driver,version,readiness_gate,payment_requirement'],
             'execution.settlement.reference' => ['nullable', 'string', 'min:1', 'max:255'],
             'execution.settlement.driver' => ['required_with:execution.settlement', 'string', 'min:1', 'max:120'],
@@ -355,23 +356,48 @@ class VoucherInstructionsData extends Data
             'execution.value_flow.source' => ['sometimes', 'required', 'string', 'min:1', 'max:255'],
             'execution.value_flow.destination' => ['sometimes', 'required', 'string', 'min:1', 'max:255'],
             'execution.events' => ['nullable', 'array'],
-            'execution.events.*' => ['required', 'array:actor,requires,surface,authentication'],
-            'execution.events.*.actor' => ['required', 'string', 'min:1', 'max:120'],
-            'execution.events.*.requires' => ['sometimes', 'array'],
-            'execution.events.*.requires.*' => ['required', 'string', 'min:1', 'max:120'],
-            'execution.events.*.surface' => ['nullable', 'string', 'min:1', 'max:120'],
-            'execution.events.*.authentication' => ['nullable', 'string', 'in:anonymous,required,optional'],
+            'execution.events.subscriptions' => ['sometimes', 'array', 'list', 'max:32'],
+            'execution.events.subscriptions.*' => ['required', 'array:event,delivery'],
+            'execution.events.subscriptions.*.event' => ['required', 'string', 'max:120'],
+            'execution.events.subscriptions.*.delivery' => ['required', 'array:method,connection,connection_version,path,headers,payload'],
+            'execution.events.subscriptions.*.delivery.method' => ['required', 'in:POST,GET,PUT,PATCH'],
+            'execution.events.subscriptions.*.delivery.connection' => ['required', 'string', 'max:120'],
+            'execution.events.subscriptions.*.delivery.connection_version' => ['nullable', 'integer', 'min:1'],
+            'execution.events.subscriptions.*.delivery.path' => ['nullable', 'string', 'max:500'],
+            'execution.events.subscriptions.*.delivery.headers' => ['nullable', 'array'],
+            'execution.events.subscriptions.*.delivery.headers.*' => ['string', 'max:200'],
+            'execution.events.subscriptions.*.delivery.payload' => ['nullable', 'array', 'max:32'],
+            'execution.events.subscriptions.*.delivery.payload.*' => ['string', 'max:200'],
         ];
+        foreach (array_keys((array) data_get($attributes, 'execution.events', [])) as $key) {
+            if ($key === 'subscriptions') {
+                continue;
+            }
+            $path = 'execution.events.'.str_replace('.', '\\.', (string) $key);
+            $rules[$path] = ['required', 'array:actor,requires,surface,authentication'];
+            $rules[$path.'.actor'] = ['required', 'string', 'min:1', 'max:120'];
+            $rules[$path.'.requires'] = ['sometimes', 'array'];
+            $rules[$path.'.requires.*'] = ['required', 'string', 'min:1', 'max:120'];
+            $rules[$path.'.surface'] = ['nullable', 'string', 'min:1', 'max:120'];
+            $rules[$path.'.authentication'] = ['nullable', 'string', 'in:anonymous,required,optional'];
+        }
+
+        return $rules;
     }
 
     public static function createFromAttribs(array $attribs): VoucherInstructionsData
     {
         $rules = static::rules();
         if (data_get($attribs, 'execution.schema') === ExecutionInstructionData::SCHEMA_V2) {
-            $rules = array_replace($rules, self::v2ExecutionRules());
+            $rules = array_replace($rules, self::v2ExecutionRules($attribs));
         }
         $validator = validator($attribs, $rules);
         $validator->after(function ($validator) use ($attribs): void {
+            foreach (array_keys((array) data_get($attribs, 'execution.events', [])) as $eventName) {
+                if (! is_string($eventName) || ! preg_match('/^[A-Za-z0-9_.-]+$/D', $eventName)) {
+                    $validator->errors()->add('execution.events', 'Event names may contain only letters, numbers, dots, underscores, and hyphens.');
+                }
+            }
             $documents = data_get($attribs, 'inputs.documents', []);
             $fields = data_get($attribs, 'inputs.fields', []);
             if (is_array($documents) && $documents !== [] && (! is_array($fields) || ! in_array('documents', $fields, true))) {

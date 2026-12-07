@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Illuminate\Validation\ValidationException;
 use LBHurtado\Voucher\Data\ExecutionContextData;
+use LBHurtado\Voucher\Data\ExecutionEventDeliveryData;
 use LBHurtado\Voucher\Data\ExecutionInstructionData;
 use LBHurtado\Voucher\Data\VoucherInstructionsData;
 use LBHurtado\Voucher\Exceptions\UnsupportedExecutionInstructionSchemaException;
@@ -96,4 +97,29 @@ it('fails closed instead of silently ignoring v2 event declarations', function (
     $instruction = ExecutionInstructionData::from(['schema' => 'voucher.execution.v2', 'driver' => 'settlement_envelope', 'events' => ['attest' => ['actor' => 'beneficiary']]]);
     $context = new ExecutionContextData(contact: null, voucherCode: 'AA317', instruction: $instruction);
     expect(fn () => app(ExecutionEngine::class)->execute($context))->toThrow(LogicException::class, 'refusing to ignore');
+});
+
+it('preserves subscriptions alongside executable events in a v2 instruction', function (): void {
+    $input = ['cash' => ['amount' => 0, 'currency' => 'PHP', 'validation' => ['country' => 'PH']], 'inputs' => ['fields' => []], 'feedback' => [], 'rider' => [], 'count' => 1, 'prefix' => 'PAY', 'mask' => '****', 'execution' => [
+        'schema' => 'voucher.execution.v2',
+        'events' => ['settle' => ['actor' => 'payer', 'requires' => ['confirmed_payment']], 'subscriptions' => [[
+            'event' => 'payment.collected', 'delivery' => ['method' => 'POST', 'connection' => 'demo', 'path' => '/events'],
+        ]]],
+    ]];
+    $instruction = VoucherInstructionsData::createFromAttribs($input)->execution;
+    expect($instruction->eventData()['settle']->actor)->toBe('payer')
+        ->and($instruction->eventSubscriptions()[0]->delivery->connection)->toBe('demo');
+    unset($input['execution']['events']['settle']['actor']);
+    expect(fn () => VoucherInstructionsData::createFromAttribs($input))->toThrow(ValidationException::class);
+    $input['execution']['events']['settle']['actor'] = 'payer';
+    $input['execution']['events']['*'] = ['actor' => 'payer'];
+    expect(fn () => VoucherInstructionsData::createFromAttribs($input))->toThrow(ValidationException::class);
+    unset($input['execution']['events']['*']);
+    $input['execution']['schema'] = 'voucher.execution.v1';
+    expect(fn () => VoucherInstructionsData::createFromAttribs($input))->toThrow(ValidationException::class);
+});
+
+it('rejects authorization headers in any casing in subscription delivery data', function (): void {
+    expect(fn () => new ExecutionEventDeliveryData(connection: 'demo', headers: ['AUTHORIZATION' => 'secret']))
+        ->toThrow(InvalidArgumentException::class);
 });
